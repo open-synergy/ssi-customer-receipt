@@ -632,6 +632,15 @@ scenarios:
         save_as: "outstanding_line"
         expect_count: 1
 
+      - step: "Post the statement"
+        action: "call"
+        target: "statement"
+        method: "button_post"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
       - step: "Reconcile statement line with the outstanding line"
         action: "call"
         target: "st_line"
@@ -748,7 +757,6 @@ scenarios:
         action: "call"
         target: "statement"
         method: "button_post"
-        as_user: "base.user_admin"
         asserts:
           state:
             type: "value"
@@ -820,7 +828,6 @@ scenarios:
         action: "call"
         target: "st_line"
         method: "button_undo_reconciliation"
-        as_user: "base.user_admin"
 
       - step: "Receipt is still posted and its move differs from the statement move"
         action: "assert"
@@ -895,7 +902,6 @@ scenarios:
         action: "call"
         target: "statement"
         method: "button_post"
-        as_user: "base.user_admin"
         asserts:
           state:
             type: "value"
@@ -947,7 +953,6 @@ scenarios:
         action: "call"
         target: "merged_move"
         method: "button_draft"
-        as_user: "base.user_admin"
         asserts:
           state:
             type: "value"
@@ -957,7 +962,6 @@ scenarios:
         action: "call"
         target: "merged_move"
         method: "action_post"
-        as_user: "base.user_admin"
         asserts:
           state:
             type: "value"
