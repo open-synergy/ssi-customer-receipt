@@ -38,6 +38,28 @@ To install this module, you need to:
 6.  Install the module
 
 
+Usage
+=====
+
+A customer receipt can be posted to a destination account that is not a
+receivable/payable account, for example a revenue account for donations.
+Set *Destination Account* on the customer receipt and confirm it. The
+journal entry is debited on the outstanding receipts account of the journal
+and credited on the destination account. The record stays a customer receipt.
+
+The destination account must not be a liquidity account of the journal itself
+(its default account or its outstanding receipts/payments accounts).
+
+Such a receipt is matched with a bank statement line like any other payment,
+either with the bank reconciliation widget or by reconciling the statement
+line with the outstanding receipts line. Because a revenue account is not
+reconcilable, the *Reconciled* flag is already set after posting. The bank
+status is carried by the *Matched* flag.
+
+Vendor payments are not affected and still require a receivable/payable
+account.
+
+
 Bug Tracker
 ===========
 
