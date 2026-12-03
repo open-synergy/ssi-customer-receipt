@@ -24,6 +24,31 @@ setup:
         name: "Test Customer Receipt Bank Journal 2"
         type: "bank"
 
+    - step: "Create revenue account (non-reconcilable)"
+      action: "create"
+      model: "account.account"
+      save_as: "revenue_account"
+      values:
+        name: "Test Customer Receipt Revenue"
+        code: "EVAL: 'RVR%d' % env['account.account'].search_count([])"
+        user_type_id: "REF: account.data_account_type_revenue"
+        reconcile: false
+
+    - step: "Create journal whose outstanding accounts equal its bank account"
+      action: "create"
+      model: "account.journal"
+      save_as: "journal_same"
+      values:
+        name: "Test Customer Receipt Same-Account Journal"
+        type: "bank"
+
+    - step: "Point outstanding accounts to the journal bank account"
+      action: "write"
+      target: "journal_same"
+      values:
+        payment_debit_account_id: "REC: journal_same.default_account_id.id"
+        payment_credit_account_id: "REC: journal_same.default_account_id.id"
+
 scenarios:
   - name: "Create Customer Receipt forces inbound customer defaults"
     steps:
@@ -467,3 +492,473 @@ scenarios:
           cancel_ok:
             type: "value"
             expected: false
+
+  - name: "K1 K6 Receipt to revenue account posts and stays a customer receipt"
+    steps:
+      - step: "Create receipt with revenue destination account"
+        action: "create"
+        model: "customer_receipt"
+        save_as: "receipt"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 250000.0
+          journal_id: "REC: journal.id"
+          destination_account_id: "REC: revenue_account.id"
+
+      - step: "Post receipt"
+        action: "call"
+        target: "receipt"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Assert receipt kind, destination and reconciliation status"
+        action: "assert"
+        target: "receipt"
+        refresh: true
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+          payment_type:
+            type: "value"
+            expected: "inbound"
+          partner_type:
+            type: "value"
+            expected: "customer"
+          destination_account_id:
+            type: "m2o"
+            expected: "REC: revenue_account"
+          is_reconciled:
+            type: "value"
+            expected: true
+          is_matched:
+            type: "value"
+            expected: false
+
+      - step: "Outstanding receipts line is debited with the amount"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: journal.payment_debit_account_id.id"]
+          - ["debit", "=", 250000.0]
+        save_as: "debit_line"
+        expect_count: 1
+
+      - step: "Revenue line is credited with the amount"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: revenue_account.id"]
+          - ["credit", "=", 250000.0]
+        save_as: "credit_line"
+        expect_count: 1
+
+      - step: "Receipt is still visible through customer_receipt"
+        action: "search"
+        model: "customer_receipt"
+        as_user: "base.user_admin"
+        domain:
+          - ["id", "=", "REC: receipt.id"]
+        save_as: "found_receipt"
+        expect_count: 1
+
+  - name: "K2 Destination account equal to journal liquidity account is rejected"
+    steps:
+      - step: "Create receipt whose destination is the journal bank account"
+        action: "create"
+        model: "customer_receipt"
+        expect_error:
+          type: "UserError"
+          message_contains: "liquidity account"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 100000.0
+          journal_id: "REC: journal.id"
+          destination_account_id: "REC: journal.default_account_id.id"
+
+  - name: "K3 Receipt to revenue account is matched with a statement line"
+    steps:
+      - step: "Create and post receipt to revenue account"
+        action: "create"
+        model: "customer_receipt"
+        save_as: "receipt"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 300000.0
+          journal_id: "REC: journal.id"
+          destination_account_id: "REC: revenue_account.id"
+
+      - step: "Post receipt"
+        action: "call"
+        target: "receipt"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Create bank statement"
+        action: "create"
+        model: "account.bank.statement"
+        save_as: "statement"
+        values:
+          name: "Test Customer Receipt Statement K3"
+          journal_id: "REC: journal.id"
+
+      - step: "Create statement line with the same amount and partner"
+        action: "create"
+        model: "account.bank.statement.line"
+        save_as: "st_line"
+        values:
+          statement_id: "REC: statement.id"
+          payment_ref: "Test Customer Receipt Line K3"
+          partner_id: "REC: customer.id"
+          amount: 300000.0
+          date: 2026-12-03
+
+      - step: "Find outstanding receipts line of the receipt"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: journal.payment_debit_account_id.id"]
+        save_as: "outstanding_line"
+        expect_count: 1
+
+      - step: "Reconcile statement line with the outstanding line"
+        action: "call"
+        target: "st_line"
+        method: "reconcile"
+        args:
+          - - id: "REC: outstanding_line.id"
+
+      - step: "Receipt is matched with the bank statement"
+        action: "assert"
+        target: "receipt"
+        refresh: true
+        asserts:
+          is_matched:
+            type: "value"
+            expected: true
+          partner_type:
+            type: "value"
+            expected: "customer"
+
+  - name: "K4 Receipt to receivable account keeps behaving as before"
+    steps:
+      - step: "Create receipt with default receivable destination"
+        action: "create"
+        model: "customer_receipt"
+        save_as: "receipt"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 110000.0
+          journal_id: "REC: journal.id"
+
+      - step: "Post receipt"
+        action: "call"
+        target: "receipt"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Assert customer receipt on a receivable account"
+        action: "assert"
+        target: "receipt"
+        refresh: true
+        asserts:
+          partner_type:
+            type: "value"
+            expected: "customer"
+          destination_account_id.internal_type:
+            type: "value"
+            expected: "receivable"
+          is_reconciled:
+            type: "value"
+            expected: false
+
+  - name: "K5 Vendor payment to revenue account stays rejected by core"
+    steps:
+      - step: "Create outbound supplier payment to revenue account"
+        action: "create"
+        model: "account.payment"
+        expect_error:
+          type: "UserError"
+          message_contains: "receivable/payable"
+        values:
+          payment_type: "outbound"
+          partner_type: "supplier"
+          partner_id: "REC: customer.id"
+          amount: 80000.0
+          journal_id: "REC: journal.id"
+          destination_account_id: "REC: revenue_account.id"
+
+  - name: "K7 K8 Widget merge keeps the receipt and undo preserves it"
+    steps:
+      - step: "Create receipt to revenue account on same-account journal"
+        action: "create"
+        model: "customer_receipt"
+        save_as: "receipt"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 400000.0
+          journal_id: "REC: journal_same.id"
+          destination_account_id: "REC: revenue_account.id"
+
+      - step: "Post receipt"
+        action: "call"
+        target: "receipt"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Create bank statement"
+        action: "create"
+        model: "account.bank.statement"
+        save_as: "statement"
+        values:
+          name: "Test Customer Receipt Statement K7"
+          journal_id: "REC: journal_same.id"
+
+      - step: "Create statement line with the same amount and partner"
+        action: "create"
+        model: "account.bank.statement.line"
+        save_as: "st_line"
+        values:
+          statement_id: "REC: statement.id"
+          payment_ref: "Test Customer Receipt Line K7"
+          partner_id: "REC: customer.id"
+          amount: 400000.0
+          date: 2026-12-03
+
+      - step: "Post the statement"
+        action: "call"
+        target: "statement"
+        method: "button_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Remember the statement move that the widget will replace"
+        action: "search"
+        model: "account.move"
+        domain:
+          - ["id", "=", "REC: st_line.move_id.id"]
+        save_as: "old_move"
+        expect_count: 1
+
+      - step: "Find the bank account line of the receipt"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: journal_same.default_account_id.id"]
+        save_as: "bank_line"
+        expect_count: 1
+
+      - step: "Reconcile through the widget with the receipt payment line"
+        action: "call"
+        target: "st_line"
+        method: "process_reconciliation"
+        kwargs:
+          payment_aml_rec: "REC: bank_line"
+
+      - step: "Statement move is gone"
+        action: "search"
+        model: "account.move"
+        domain:
+          - ["id", "=", "REC: old_move.id"]
+        save_as: "old_move_after"
+        expect_count: 0
+
+      - step: "Statement line now uses the receipt move and receipt is intact"
+        action: "assert"
+        target: "st_line"
+        refresh: true
+        asserts:
+          move_id:
+            type: "m2o"
+            expected: "REC: receipt.move_id"
+
+      - step: "Receipt stays a customer receipt and is matched"
+        action: "assert"
+        target: "receipt"
+        refresh: true
+        asserts:
+          partner_type:
+            type: "value"
+            expected: "customer"
+          is_matched:
+            type: "value"
+            expected: true
+
+      - step: "Receipt is still readable through customer_receipt"
+        action: "search"
+        model: "customer_receipt"
+        as_user: "base.user_admin"
+        domain:
+          - ["id", "=", "REC: receipt.id"]
+        save_as: "found_receipt"
+        expect_count: 1
+
+      - step: "Undo the reconciliation"
+        action: "call"
+        target: "st_line"
+        method: "button_undo_reconciliation"
+        as_user: "base.user_admin"
+
+      - step: "Receipt is still posted and its move differs from the statement move"
+        action: "assert"
+        target: "receipt"
+        refresh: true
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Statement line got a new move"
+        action: "assert"
+        target: "st_line"
+        refresh: true
+        asserts:
+          move_id:
+            type: "value"
+            operator: "not_equals"
+            expected: "REC: receipt.move_id"
+
+      - step: "Revenue line of the receipt is kept"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: revenue_account.id"]
+        save_as: "revenue_line_kept"
+        expect_count: 1
+
+  - name: "K9 Write on the merged move raises no error from this module"
+    steps:
+      - step: "Create receipt to revenue account on same-account journal"
+        action: "create"
+        model: "customer_receipt"
+        save_as: "receipt"
+        values:
+          partner_id: "REC: customer.id"
+          amount: 500000.0
+          journal_id: "REC: journal_same.id"
+          destination_account_id: "REC: revenue_account.id"
+
+      - step: "Post receipt"
+        action: "call"
+        target: "receipt"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Create bank statement"
+        action: "create"
+        model: "account.bank.statement"
+        save_as: "statement"
+        values:
+          name: "Test Customer Receipt Statement K9"
+          journal_id: "REC: journal_same.id"
+
+      - step: "Create statement line with the same amount and partner"
+        action: "create"
+        model: "account.bank.statement.line"
+        save_as: "st_line"
+        values:
+          statement_id: "REC: statement.id"
+          payment_ref: "Test Customer Receipt Line K9"
+          partner_id: "REC: customer.id"
+          amount: 500000.0
+          date: 2026-12-03
+
+      - step: "Post the statement"
+        action: "call"
+        target: "statement"
+        method: "button_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
+
+      - step: "Find the bank account line of the receipt"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: journal_same.default_account_id.id"]
+        save_as: "bank_line"
+        expect_count: 1
+
+      - step: "Reconcile through the widget with the receipt payment line"
+        action: "call"
+        target: "st_line"
+        method: "process_reconciliation"
+        kwargs:
+          payment_aml_rec: "REC: bank_line"
+
+      - step: "Find the revenue line of the merged move"
+        action: "search"
+        model: "account.move.line"
+        domain:
+          - ["move_id", "=", "REC: receipt.move_id.id"]
+          - ["account_id", "=", "REC: revenue_account.id"]
+        save_as: "revenue_line"
+        expect_count: 1
+
+      - step: "Find the merged account move"
+        action: "search"
+        model: "account.move"
+        domain:
+          - ["id", "=", "REC: receipt.move_id.id"]
+        save_as: "merged_move"
+        expect_count: 1
+
+      - step: "Write a non-accounting field on the merged move line"
+        action: "write"
+        target: "merged_move"
+        values:
+          line_ids:
+            - - 1
+              - "REC: revenue_line.id"
+              - name: "Edited by test"
+
+      - step: "Reset the merged move to draft"
+        action: "call"
+        target: "merged_move"
+        method: "button_draft"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "draft"
+
+      - step: "Post the merged move again"
+        action: "call"
+        target: "merged_move"
+        method: "action_post"
+        as_user: "base.user_admin"
+        asserts:
+          state:
+            type: "value"
+            expected: "posted"
